@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v1.0.14)'
+        required: true
+        default: 'v1.0.14'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build and Publish XIris Release
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag and version
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag }}".Trim()
+          } else {
+            $tag = "${{ github.ref_name }}".Trim()
+          }
+          if (-not $tag.StartsWith('v')) {
+            $tag = "v$tag"
+          }
+          $version = $tag.TrimStart('v')
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Resolved release tag=$tag, version=$version"
+
+      - name: Fetch NVIDIA DLSS SDK
+        shell: pwsh
+        run: scripts\Get-Dlss.ps1
+
+      - name: Fetch AMD FidelityFX SDK
+        shell: pwsh
+        run: scripts\Get-Fsr.ps1
+
+      - name: Build XIris (32-bit d3d8.dll + 64-bit xiris-helper.exe)
+        shell: pwsh
+        run: scripts\Build.ps1 -Config RelWithDebInfo -Reconfigure
+
+      - name: Package XIris release archive
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          scripts\Package.ps1 -Version $version -Config RelWithDebInfo
+          $zipPath = "build\package\XIris-$version.zip"
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
+          "$hash  XIris-$version.zip" | Out-File -FilePath "$zipPath.sha256" -Encoding ascii
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: XIris ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            build/package/XIris-${{ steps.meta.outputs.version }}.zip
+            build/package/XIris-${{ steps.meta.outputs.version }}.zip.sha256
